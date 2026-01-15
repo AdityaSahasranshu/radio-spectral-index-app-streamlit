@@ -49,9 +49,20 @@ class RadioMap:
             hdu = hdul[0] if len(hdul) > 0 and hdul[0].data is not None else hdul[1]
             self.header = hdu.header
             self.data = np.squeeze(hdu.data)
-            self.wcs = WCS(self.header).celestial
             
-        st.write(f"**Loaded {self.name}**") # WEB CHANGE: print -> st.write
+            # WCS Handling
+            try:
+                self.wcs = WCS(self.header).celestial
+            except Exception as e:
+                st.warning(f"Could not extract celestial WCS normally: {e}. Trying fallback.")
+                self.wcs = WCS(self.header, naxis=2)
+
+        # Validation
+        if self.data.ndim != 2:
+            st.error(f"[{self.name}] Error: Data must be 2D (Image). Found {self.data.ndim} dimensions.")
+            st.stop()
+
+        st.write(f"**Loaded {self.name}** (Shape: {self.data.shape})") # WEB CHANGE: print -> st.write
         self._get_frequency()
         self._get_beam()
         self._check_units()
@@ -191,11 +202,12 @@ def calculate_spectral_index_workflow():
     # 4. REGRIDDING
     st.write("--- Regridding Map 1 to Map 2 Grid ---")
     with st.spinner("Regridding..."):
+        # Use order=1 (bilinear) to minimize NaN propagation which is common in VLASS
         data1_aligned, footprint = reproject_interp(
             (data1_conv, map1.wcs),
             map2.wcs,
             shape_out=map2.data.shape,
-            order=3
+            order=1
         )
 
     # 5. NOISE & MASKING
@@ -210,6 +222,11 @@ def calculate_spectral_index_workflow():
     if st.button("Calculate Final Map"):
         mask = (data1_aligned > sigma_thresh*rms_1) & (data2_conv > sigma_thresh*rms_2)
         
+        if np.sum(mask) == 0:
+            st.warning("Warning: No pixels found in mask! This implies no overlap between sources above the threshold.")
+            st.write(f"Debug: Max aligned: {np.nanmax(data1_aligned):.4e}, Threshold 1: {sigma_thresh*rms_1:.4e}")
+            st.write(f"Debug: Max map2: {np.nanmax(data2_conv):.4e}, Threshold 2: {sigma_thresh*rms_2:.4e}")
+
         # 6. CALCULATION
         st.write("--- Calculating Alpha ---")
         S1 = data1_aligned[mask]
